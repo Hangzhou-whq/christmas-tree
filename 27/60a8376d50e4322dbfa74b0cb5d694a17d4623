@@ -1,0 +1,34 @@
+vite.config.ts
+  s_5279bdc821187e::t_531fa55a1fa1cb 7
+tsconfig.app.json
+  s_5279bdc821187e::t_e734e43e326662 23
+.github/workflows/deploy-pages.yml
+  s_5279bdc821187e::t_2ec19fae3dd418 1-40
+src/App.tsx
+  s_5279bdc821187e::t_c307e5986c1fe2 497
+  s_5279bdc821187e::t_c0712fa8d18af1 418
+  s_5279bdc821187e::t_49625ee2d43ad9 601
+  s_5279bdc821187e::t_69c27e9f55d67b 498,511-512
+  s_5279bdc821187e::t_89f3f7872138c6 494-496
+  s_5279bdc821187e::t_706c72693062a3 381-417,419-473
+tsconfig.node.json
+  s_5279bdc821187e::t_2976a30e34a63e 21
+README-DEPLOY-zh.md
+  s_5279bdc821187e::t_93d4d3a2aeee4d 1-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.7",
+  "base_commit_sha": "2760a8376d50e4322dbfa74b0cb5d694a17d4623",
+  "prompts": {},
+  "sessions": {
+    "s_5279bdc821187e": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "b3591915-47c3-479c-a81f-599cf4a1239e",
+        "model": "headless"
+      },
+      "human_author": "wanghongquan <276-wanghongquan@users.noreply.gitlab-deploy-85b54fbb65-tzvlb>"
+    }
+  }
+}
