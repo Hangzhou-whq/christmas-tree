@@ -23,6 +23,12 @@
 * **后期处理**: @react-three/postprocessing
 * **AI 视觉**: MediaPipe Tasks Vision (Google)
 
+## 🌐 在线访问（Gitee Pages）
+
+构建并部署说明见 [README-GITEE-PAGES.md](./README-GITEE-PAGES.md)。
+
+页面地址：**https://wang-kaiser.gitee.io/christmas-tree/**（需在 Gitee 仓库开启 Pages，`docs` 目录）
+
 ## 🚀 快速开始
 
 ### 1. 环境准备
