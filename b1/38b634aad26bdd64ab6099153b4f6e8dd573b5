@@ -1,0 +1,21 @@
+.github/workflows/github-pages.yml
+  s_5279bdc821187e::t_08db6afff951be 24-36
+GITHUB-PAGES-开启步骤.md
+  s_5279bdc821187e::t_ce0f88781058ab 1-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.7",
+  "base_commit_sha": "b138b634aad26bdd64ab6099153b4f6e8dd573b5",
+  "prompts": {},
+  "sessions": {
+    "s_5279bdc821187e": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "b3591915-47c3-479c-a81f-599cf4a1239e",
+        "model": "headless"
+      },
+      "human_author": "wanghongquan <276-wanghongquan@users.noreply.gitlab-deploy-85b54fbb65-tzvlb>"
+    }
+  }
+}
