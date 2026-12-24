@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
-const repoName = process.env.GITEE_REPO_NAME || 'christmas-tree';
+const repoName = process.env.SITE_REPO_NAME || process.env.GITEE_REPO_NAME || 'christmas-tree';
 const base = `/${repoName.replace(/^\/|\/$/g, '')}/`;
 
 process.chdir(root);

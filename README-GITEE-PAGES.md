@@ -1,6 +1,23 @@
-# Gitee Pages 部署（打开链接即玩）
+# 在线部署说明
 
-## 1. 在 Gitee 建仓库
+> **重要（2024 起）**：Gitee 官方已 **下线免费 Pages**，仓库里就算有 `docs/` 也无法用 `*.gitee.io` 打开，会 **404**。代码仍可放在 Gitee 备份；**要浏览器直接打开效果，请用下面的 GitHub Pages 或其它托管**。
+
+---
+
+# ~~Gitee Pages~~（已不可用，仅作存档）
+
+# GitHub Pages（推荐，打开即玩）
+
+1. 把仓库同步到 **GitHub**（可新建仓库，或 push 到已有 `origin`）。
+2. GitHub 仓库 → **Settings** → **Pages** → **Build and deployment** → Source 选 **GitHub Actions**。
+3. 推送 `main` 分支（含 `.github/workflows/github-pages.yml`），等 Actions 绿灯。
+4. 访问：`https://<GitHub用户名>.github.io/christmas-tree/`
+
+本地构建命令不变：`npm run build:gitee`（生成 `docs/`，CI 也会自动构建）。
+
+---
+
+## ~~1. 在 Gitee 建仓库~~
 
 1. 登录 [Gitee](https://gitee.com) → **新建仓库**
 2. 仓库名建议：`christmas-tree`（与脚本默认一致）

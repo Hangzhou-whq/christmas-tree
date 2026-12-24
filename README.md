@@ -27,7 +27,9 @@
 
 构建并部署说明见 [README-GITEE-PAGES.md](./README-GITEE-PAGES.md)。
 
-页面地址：**https://wang-kaiser.gitee.io/christmas-tree/**（需在 Gitee 仓库开启 Pages，`docs` 目录）
+**GitHub Pages：** https://hangzhou-whq.github.io/christmas-tree/（仓库 Settings → Pages → GitHub Actions）
+
+Gitee 仅存代码即可（Pages 已下线）。
 
 ## 🚀 快速开始
 
