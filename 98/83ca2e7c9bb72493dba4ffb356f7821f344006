@@ -1,0 +1,20 @@
+src/App.tsx
+  s_5279bdc821187e::t_1d0b52ecc05360 1578
+  s_5279bdc821187e::t_31e96263bad80a 145-148,153-158,551-553,590-593,629-631,650-653,890-905,936-944,946-947,951-961,963,966-984,988-1005,1417-1419,1579,1583-1589,1598-1599,1601-1605,1607-1612
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.7",
+  "base_commit_sha": "9883ca2e7c9bb72493dba4ffb356f7821f344006",
+  "prompts": {},
+  "sessions": {
+    "s_5279bdc821187e": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "b3591915-47c3-479c-a81f-599cf4a1239e",
+        "model": "headless"
+      },
+      "human_author": "wanghongquan <276-wanghongquan@users.noreply.gitlab-deploy-85b54fbb65-tzvlb>"
+    }
+  }
+}
