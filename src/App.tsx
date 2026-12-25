@@ -1,5 +1,5 @@
-import { useState, useMemo, useRef, useEffect, Suspense } from 'react';
-import { Canvas, useFrame, extend } from '@react-three/fiber';
+import { useState, useMemo, useRef, useEffect, Suspense, type CSSProperties } from 'react';
+import { Canvas, useFrame, extend, useThree } from '@react-three/fiber';
 import {
   OrbitControls,
   PerspectiveCamera,
@@ -7,7 +7,8 @@ import {
   Float,
   Stars,
   Sparkles,
-  Text
+  Text,
+  Billboard,
 } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
@@ -44,6 +45,10 @@ const CONFIG = {
     warmGold: '#FFE8A8',
     burgundy: '#6B1428',
     champagne: '#D4C4A0',
+    lavender: '#D4A5F5',
+    lilac: '#C8A2E8',
+    softPink: '#F0B8E8',
+    mistWhite: '#F5F0FF',
     coolRim: '#6E8FAD',
     // 拍立得边框颜色池 (复古柔和色系)
     borders: ['#FFFAF0', '#F0E68C', '#E6E6FA', '#FFB6C1', '#98FB98', '#87CEFA', '#FFDAB9'],
@@ -60,16 +65,23 @@ const CONFIG = {
     snowMid: 700,
     snowNear: 180,
     starBursts: 14,
-    luxuryOrnaments: 120
+    luxuryOrnaments: 120,
+    galaxySpiral: 144000,
+    airSnowflakes: 56,
   },
   tree: { height: 29, radius: 11.8 },
 };
 
 // --- Shader Material (Foliage) ---
 const FoliageMaterial = shaderMaterial(
-  { uTime: 0, uColor: new THREE.Color(CONFIG.colors.emerald), uProgress: 0 },
+  {
+    uTime: 0,
+    uColor: new THREE.Color(CONFIG.colors.emerald),
+    uAccentColor: new THREE.Color(CONFIG.colors.lilac),
+    uProgress: 0,
+  },
   `uniform float uTime; uniform float uProgress; attribute vec3 aTargetPos; attribute float aRandom;
-  varying vec2 vUv; varying float vMix;
+  varying vec2 vUv; varying float vMix; varying float vRand;
   float cubicInOut(float t) { return t < 0.5 ? 4.0 * t * t * t : 0.5 * pow(2.0 * t - 2.0, 3.0) + 1.0; }
   void main() {
     vUv = uv;
@@ -77,15 +89,18 @@ const FoliageMaterial = shaderMaterial(
     float t = cubicInOut(uProgress);
     vec3 finalPos = mix(position, aTargetPos + noise, t);
     vec4 mvPosition = modelViewMatrix * vec4(finalPos, 1.0);
-    gl_PointSize = (60.0 * (1.0 + aRandom)) / -mvPosition.z;
+    gl_PointSize = (110.0 * (1.0 + aRandom)) / -mvPosition.z;
     gl_Position = projectionMatrix * mvPosition;
     vMix = t;
+    vRand = aRandom;
   }`,
-  `uniform vec3 uColor; varying float vMix;
+  `uniform vec3 uColor; uniform vec3 uAccentColor; varying float vMix; varying float vRand;
   void main() {
     float r = distance(gl_PointCoord, vec2(0.5)); if (r > 0.5) discard;
-    vec3 finalColor = mix(uColor * 0.3, uColor * 1.2, vMix);
-    gl_FragColor = vec4(finalColor, 1.0);
+    float soft = 1.0 - smoothstep(0.15, 0.5, r);
+    vec3 body = mix(uColor * 0.55, mix(uColor, uAccentColor, 0.55) * 1.55, vMix);
+    float tw = 0.78 + 0.22 * sin(vRand * 31.0 + vMix * 8.0);
+    gl_FragColor = vec4(body * tw, soft);
   }`
 );
 extend({ FoliageMaterial });
@@ -120,6 +135,522 @@ const softSnowTexture = (() => {
   tex.needsUpdate = true;
   return tex;
 })();
+
+const TREE_GROUP_Y = -7.5;
+const TREE_BASE_LOCAL_Y = -CONFIG.tree.height / 2;
+/** 与 NightCityscape 地面同高（world -17） */
+const GROUND_PLANE_LOCAL_Y = -17 - TREE_GROUP_Y;
+
+const triColorStardustSprite = (() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const g = canvas.getContext('2d')!;
+  const rad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  rad.addColorStop(0, 'rgba(255, 232, 210, 0.72)');
+  rad.addColorStop(0.28, 'rgba(230, 190, 235, 0.42)');
+  rad.addColorStop(0.55, 'rgba(245, 170, 210, 0.22)');
+  rad.addColorStop(1, 'rgba(90, 50, 70, 0)');
+  g.fillStyle = rad;
+  g.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+const STARDUST_PURPLE = ['#e8d4ff', '#d4b5f0', '#c8a8e8', '#b08ad8', '#9a72c8', '#8a62b8', '#ccb0e8'];
+const STARDUST_GOLD = ['#fff0d8', '#f5e6c8', '#e8d4a8', '#dfc68a', '#f0dfa8', '#ffecc8'];
+const STARDUST_PINK = ['#fad8ec', '#f5c6e0', '#f0b8d8', '#e8a8c8', '#ddb0c8', '#f8dce8'];
+
+const pickStardustColor = (seed: number) => {
+  const purple = STARDUST_PURPLE.map((h) => new THREE.Color(h));
+  const gold = STARDUST_GOLD.map((h) => new THREE.Color(h));
+  const pink = STARDUST_PINK.map((h) => new THREE.Color(h));
+  const roll = pseudoRandom(seed);
+
+  const pick = (arr: THREE.Color[], s: number) => arr[Math.floor(pseudoRandom(s) * arr.length)];
+
+  let base: THREE.Color;
+  if (roll < 0.4) {
+    base = pick(purple, seed + 10);
+  } else if (roll < 0.75) {
+    base = pick(gold, seed + 11);
+  } else {
+    base = pick(pink, seed + 12);
+  }
+
+  if (pseudoRandom(seed + 16) > 0.72) {
+    const other =
+      roll < 0.4 ? pick(pseudoRandom(seed + 17) > 0.5 ? gold : pink, seed + 18)
+        : roll < 0.75 ? pick(pseudoRandom(seed + 17) > 0.5 ? purple : pink, seed + 18)
+          : pick(pseudoRandom(seed + 17) > 0.5 ? purple : gold, seed + 18);
+    base = base.clone().lerp(other, 0.18 + pseudoRandom(seed + 19) * 0.28);
+  }
+  return base;
+};
+
+type StardustSeed = {
+  arm: number;
+  radius: number;
+  radius0: number;
+  perp: number;
+  perpAmp: number;
+  yJitter: number;
+  phase: number;
+  drift: number;
+  lift: number;
+  fusion: number;
+  baseR: number;
+  baseG: number;
+  baseB: number;
+};
+
+const GALAXY_ARMS = 4;
+const GALAXY_MAX_R = 54;
+const GALAXY_PITCH = 0.36;
+const GALAXY_SPIN = 0.07;
+const ARM_WIDTH_SCALE = [1.08, 0.86, 1.18, 0.94];
+const ARM_START_R = 4.2;
+
+/** 外围柔和消散，无硬圆边 */
+const galaxyRimFade = (radius: number) => {
+  const t = radius / GALAXY_MAX_R;
+  return Math.exp(-t * t * 0.92) * (1 - Math.pow(MathUtils.clamp((t - 0.72) / 0.34, 0, 1), 1.35));
+};
+
+/** 近中心宽、向外收窄 */
+const armHalfWidth = (arm: number, radius: number, mode: 'core' | 'flow' | 'veil' | 'dust') => {
+  const t = MathUtils.clamp((radius - ARM_START_R) / (GALAXY_MAX_R - ARM_START_R), 0, 1);
+  const taper = Math.pow(1 - t, 1.25);
+  const base = 1.1 + taper * 8.6;
+  const modeMul = mode === 'dust' ? 1.35 : mode === 'veil' ? 1.55 : mode === 'core' ? 0.7 : 1;
+  return base * ARM_WIDTH_SCALE[arm] * modeMul;
+};
+
+/** 对数螺旋：角度随半径弯曲，不是同心圆 */
+const spiralTheta = (arm: number, radius: number) => {
+  const r = Math.max(radius, 1.4);
+  return (arm / GALAXY_ARMS) * Math.PI * 2 + Math.log(r / 1.4) / GALAXY_PITCH;
+};
+
+const galaxyPoint = (arm: number, radius: number, perp: number, spin: number) => {
+  const theta = spiralTheta(arm, radius) + spin;
+  const nx = -Math.sin(theta);
+  const nz = Math.cos(theta);
+  return {
+    x: Math.cos(theta) * radius + nx * perp,
+    z: Math.sin(theta) * radius + nz * perp,
+  };
+};
+
+/** 以螺旋中心线为骨架，向两侧随机扩散成粒子云 */
+const sampleGalaxySeed = (seed: number, mode: 'core' | 'flow' | 'veil' | 'dust') => {
+  const arm = Math.floor(pseudoRandom(seed) * GALAXY_ARMS);
+  const radialBias = mode === 'dust' ? 1.15 : mode === 'core' ? 1.55 : 1.35;
+  const t = Math.pow(pseudoRandom(seed + 1), radialBias);
+  const radius = ARM_START_R + t * (GALAXY_MAX_R - ARM_START_R);
+  const halfW = armHalfWidth(arm, radius, mode);
+  const stray = pseudoRandom(seed + 6) > (mode === 'veil' || mode === 'dust' ? 0.78 : 0.9);
+  const tail = Math.pow(pseudoRandom(seed + 2), stray ? 0.35 : 0.62);
+  const sign = pseudoRandom(seed + 3) > 0.5 ? 1 : -1;
+  const jitter = (pseudoRandom(seed + 4) - 0.5) * halfW * 0.35;
+  const perp = sign * tail * halfW * (stray ? 2.4 : 1) + jitter;
+  const along = (pseudoRandom(seed + 5) - 0.5) * (0.8 + (1 - t) * 2.4);
+  const r = Math.max(ARM_START_R * 0.7, radius + along);
+  const { x, z } = galaxyPoint(arm, r, perp, 0);
+  return { arm, radius: r, perp, perpAmp: 0.35 + pseudoRandom(seed + 7) * 0.9, x, z };
+};
+
+/** 树底紫金粉螺旋星系：多旋臂、无硬边界，与树干自然融合 */
+const TreeBaseGalaxySpiral = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
+  const pointsRef = useRef<THREE.Points>(null);
+  const fineRef = useRef<THREE.Points>(null);
+  const veilRef = useRef<THREE.Points>(null);
+  const dustRef = useRef<THREE.Points>(null);
+  const matRef = useRef<THREE.PointsMaterial>(null);
+  const fineMatRef = useRef<THREE.PointsMaterial>(null);
+  const veilMatRef = useRef<THREE.PointsMaterial>(null);
+  const dustMatRef = useRef<THREE.PointsMaterial>(null);
+  const progress = useRef(0);
+  const count = CONFIG.counts.galaxySpiral;
+  const mainCount = Math.floor(count * 0.06);
+  const fineCount = Math.floor(count * 0.36);
+  const veilCount = Math.floor(count * 0.28);
+  const dustCount = count - mainCount - fineCount - veilCount;
+  const baseY = GROUND_PLANE_LOCAL_Y + 0.07;
+
+  const particlePack = useMemo(() => {
+    const build = (total: number, seedOff: number, mode: 'core' | 'flow' | 'veil' | 'dust') => {
+      const seeds: StardustSeed[] = [];
+      const positions = new Float32Array(total * 3);
+      const colors = new Float32Array(total * 3);
+      let ptr = 0;
+
+      const pushXZ = (
+        sample: ReturnType<typeof sampleGalaxySeed>,
+        yJ: number,
+        seed: number,
+        density = 1,
+        force = false,
+      ) => {
+        if (ptr >= total) return;
+        const { x, z } = sample;
+        const radius = Math.hypot(x, z);
+        const fade = galaxyRimFade(radius) * density;
+        const minFade = mode === 'dust' ? 0.03 : mode === 'veil' ? 0.04 : 0.05;
+        if (!force && fade < minFade) return;
+
+        const coreGlow = Math.exp(-((radius / 11) ** 2)) * 0.35;
+        const armFade = 0.42 + (1 - MathUtils.clamp(radius / GALAXY_MAX_R, 0, 1)) * 0.5;
+        const pick = pickStardustColor(seed);
+        const bright = mode === 'core' || pseudoRandom(seed + 9) > 0.92;
+        const gain = Math.max(0.12, armFade * fade) * (bright ? 1.18 : 1);
+        const gr = pick.r * gain;
+        const gg = pick.g * gain;
+        const gb = pick.b * gain;
+
+        seeds.push({
+          arm: sample.arm,
+          radius: sample.radius,
+          radius0: sample.radius,
+          perp: sample.perp,
+          perpAmp: sample.perpAmp,
+          yJitter: yJ,
+          phase: pseudoRandom(seed + 1) * Math.PI * 2,
+          drift: 0.03 + pseudoRandom(seed + 2) * 0.07,
+          lift: pseudoRandom(seed + 3) * 4.2,
+          fusion: coreGlow,
+          baseR: gr,
+          baseG: gg,
+          baseB: gb,
+        });
+        positions[ptr * 3] = x;
+        positions[ptr * 3 + 1] = baseY + yJ + coreGlow * 0.25;
+        positions[ptr * 3 + 2] = z;
+        colors[ptr * 3] = gr;
+        colors[ptr * 3 + 1] = gg;
+        colors[ptr * 3 + 2] = gb;
+        ptr += 1;
+      };
+
+      let attempts = 0;
+      const maxAttempts = total * 14;
+      while (ptr < total && attempts < maxAttempts) {
+        const seed = attempts + seedOff;
+        attempts += 1;
+        const sample = sampleGalaxySeed(seed, mode);
+        const yJ = (pseudoRandom(seed + 15) - 0.5) * (mode === 'dust' ? 0.18 : 0.32);
+        pushXZ(sample, yJ, seed, mode === 'dust' ? 1.35 : mode === 'veil' ? 1.15 : 1.05);
+      }
+      for (let i = ptr; i < total; i++) {
+        const seed = i + seedOff + 88000;
+        const sample = sampleGalaxySeed(seed, mode);
+        const yJ = (pseudoRandom(seed + 2) - 0.5) * 0.28;
+        pushXZ(sample, yJ, seed, 1.8, true);
+      }
+
+      const n = ptr;
+      return {
+        seeds,
+        positions: new Float32Array(positions.subarray(0, n * 3)),
+        colors: new Float32Array(colors.subarray(0, n * 3)),
+      };
+    };
+
+    return {
+      main: build(mainCount, 0, 'core'),
+      fine: build(fineCount, 7000, 'flow'),
+      veil: build(veilCount, 14000, 'veil'),
+      dust: build(dustCount, 21000, 'dust'),
+    };
+  }, [mainCount, fineCount, veilCount, dustCount, baseY]);
+
+  const tickLayer = (
+    points: THREE.Points | null,
+    seeds: StardustSeed[],
+    colors: THREE.BufferAttribute | undefined,
+    time: number,
+    delta: number,
+    p: number,
+    liftScale: number,
+  ) => {
+    if (!points || p < 0.01 || seeds.length === 0) return;
+    const pos = points.geometry.attributes.position as THREE.BufferAttribute;
+    const n = Math.min(seeds.length, pos.count);
+    for (let i = 0; i < n; i++) {
+      const s = seeds[i];
+      s.lift += delta * s.drift * liftScale * p;
+      if (s.lift > 7) s.lift -= 7;
+      const spin = time * GALAXY_SPIN * p;
+      const rise = s.lift + Math.sin(time * 0.7 + s.phase) * 0.22;
+      const y =
+        baseY +
+        s.yJitter +
+        rise * (0.28 + s.fusion * 0.4) +
+        s.fusion * Math.sin(time * 0.4 + s.phase) * 0.4;
+      s.radius += delta * s.drift * 1.15 * liftScale * p;
+      if (s.radius > GALAXY_MAX_R) s.radius = ARM_START_R + (s.radius0 - ARM_START_R) * 0.25;
+      const diffuse = s.perp + Math.sin(time * 0.33 + s.phase) * s.perpAmp;
+      const pt = galaxyPoint(s.arm, s.radius, diffuse, spin);
+      pos.setXYZ(i, pt.x, y, pt.z);
+      if (colors) {
+        const tw = 0.56 + 0.44 * Math.sin(time * 1.85 + s.phase * 1.5);
+        colors.setXYZ(i, s.baseR * tw, s.baseG * tw, s.baseB * tw);
+      }
+    }
+    pos.needsUpdate = true;
+    if (colors) colors.needsUpdate = true;
+  };
+
+  useFrame((rootState, delta) => {
+    const target = state === 'FORMED' ? 1 : 0.72;
+    progress.current = MathUtils.damp(progress.current, target, 2.2, delta);
+    const p = progress.current;
+    const time = rootState.clock.elapsedTime;
+
+    tickLayer(
+      pointsRef.current,
+      particlePack.main.seeds,
+      pointsRef.current?.geometry.attributes.color as THREE.BufferAttribute | undefined,
+      time,
+      delta,
+      p,
+      0.9,
+    );
+    tickLayer(
+      fineRef.current,
+      particlePack.fine.seeds,
+      fineRef.current?.geometry.attributes.color as THREE.BufferAttribute | undefined,
+      time,
+      delta,
+      p,
+      1,
+    );
+    tickLayer(
+      veilRef.current,
+      particlePack.veil.seeds,
+      veilRef.current?.geometry.attributes.color as THREE.BufferAttribute | undefined,
+      time,
+      delta,
+      p,
+      1.05,
+    );
+    tickLayer(
+      dustRef.current,
+      particlePack.dust.seeds,
+      dustRef.current?.geometry.attributes.color as THREE.BufferAttribute | undefined,
+      time,
+      delta,
+      p,
+      1.12,
+    );
+
+    const flick = 0.94 + 0.06 * Math.sin(time * 0.75);
+    if (matRef.current) {
+      matRef.current.opacity = p * 0.506 * flick;
+      matRef.current.size = (0.52 + p * 0.15) * (0.92 + 0.08 * Math.sin(time * 0.45));
+    }
+    if (fineMatRef.current) {
+      fineMatRef.current.opacity = p * 0.396 * flick;
+      fineMatRef.current.size = (0.44 + p * 0.12) * (0.9 + 0.1 * Math.sin(time * 0.55 + 1));
+    }
+    if (veilMatRef.current) {
+      veilMatRef.current.opacity = p * 0.286 * flick;
+      veilMatRef.current.size = (0.35 + p * 0.09) * (0.88 + 0.12 * Math.sin(time * 0.4 + 2));
+    }
+    if (dustMatRef.current) {
+      dustMatRef.current.opacity = p * 0.264 * flick;
+      dustMatRef.current.size = (0.24 + p * 0.07) * (0.86 + 0.14 * Math.sin(time * 0.62 + 3));
+    }
+  });
+
+  return (
+    <group renderOrder={8}>
+      <pointLight
+        position={[0, baseY + 1.4, 0]}
+        color="#f0d0c8"
+        intensity={state === 'FORMED' ? 7 : 4}
+        distance={16}
+        decay={2}
+      />
+      <points ref={dustRef} renderOrder={6}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[particlePack.dust.positions, 3]} />
+          <bufferAttribute attach="attributes-color" args={[particlePack.dust.colors, 3]} />
+        </bufferGeometry>
+        <pointsMaterial
+          ref={dustMatRef}
+          map={triColorStardustSprite}
+          vertexColors
+          size={0.3}
+          sizeAttenuation
+          transparent
+          opacity={0}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+          alphaTest={0.06}
+        />
+      </points>
+      <points ref={veilRef} renderOrder={7}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[particlePack.veil.positions, 3]} />
+          <bufferAttribute attach="attributes-color" args={[particlePack.veil.colors, 3]} />
+        </bufferGeometry>
+        <pointsMaterial
+          ref={veilMatRef}
+          map={triColorStardustSprite}
+          vertexColors
+          size={0.4}
+          sizeAttenuation
+          transparent
+          opacity={0}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+          alphaTest={0.05}
+        />
+      </points>
+      <points ref={fineRef} renderOrder={8}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[particlePack.fine.positions, 3]} />
+          <bufferAttribute attach="attributes-color" args={[particlePack.fine.colors, 3]} />
+        </bufferGeometry>
+        <pointsMaterial
+          ref={fineMatRef}
+          map={triColorStardustSprite}
+          vertexColors
+          size={0.62}
+          sizeAttenuation
+          transparent
+          opacity={0}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+          alphaTest={0.05}
+        />
+      </points>
+      <points ref={pointsRef} renderOrder={9}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[particlePack.main.positions, 3]} />
+          <bufferAttribute attach="attributes-color" args={[particlePack.main.colors, 3]} />
+        </bufferGeometry>
+        <pointsMaterial
+          ref={matRef}
+          map={triColorStardustSprite}
+          vertexColors
+          size={0.7}
+          sizeAttenuation
+          transparent
+          opacity={0}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+          alphaTest={0.04}
+        />
+      </points>
+    </group>
+  );
+};
+
+const snowflakeGlyphTexture = (() => {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext('2d')!;
+  g.clearRect(0, 0, size, size);
+  g.translate(size / 2, size / 2);
+  const drawArm = () => {
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(0, -46);
+    g.moveTo(0, -28);
+    g.lineTo(-10, -36);
+    g.moveTo(0, -28);
+    g.lineTo(10, -36);
+    g.moveTo(0, -40);
+    g.lineTo(-7, -46);
+    g.moveTo(0, -40);
+    g.lineTo(7, -46);
+    g.stroke();
+  };
+  g.strokeStyle = 'rgba(210, 232, 255, 0.95)';
+  g.lineWidth = 2.6;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  for (let i = 0; i < 6; i++) {
+    g.save();
+    g.rotate((i * Math.PI) / 3);
+    drawArm();
+    g.restore();
+  }
+  g.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  g.beginPath();
+  g.arc(0, 0, 4, 0, Math.PI * 2);
+  g.fill();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+/** 空中散落的大雪花（纸片精灵） */
+const FloatingSnowflakes = () => {
+  const groupRef = useRef<THREE.Group>(null);
+  const count = CONFIG.counts.airSnowflakes;
+
+  const flakes = useMemo(
+    () =>
+      Array.from({ length: count }, (_, i) => ({
+        x: (pseudoRandom(i + 201) - 0.5) * 95,
+        y: pseudoRandom(i + 202) * 48 - 6,
+        z: (pseudoRandom(i + 203) - 0.5) * 88 - 12,
+        scale: 0.55 + pseudoRandom(i + 204) * 1.45,
+        speed: 0.3 + pseudoRandom(i + 205) * 0.75,
+        sway: 0.25 + pseudoRandom(i + 206) * 0.65,
+        phase: pseudoRandom(i + 207) * Math.PI * 2,
+        spin: (pseudoRandom(i + 208) - 0.5) * 1.1,
+        opacity: 0.35 + pseudoRandom(i + 209) * 0.5,
+      })),
+    [count],
+  );
+
+  useFrame((rootState, delta) => {
+    if (!groupRef.current) return;
+    const t = rootState.clock.elapsedTime;
+    groupRef.current.children.forEach((child, i) => {
+      const f = flakes[i];
+      child.position.y -= delta * f.speed;
+      child.position.x += Math.sin(t * 0.55 + f.phase) * delta * f.sway;
+      child.position.z += Math.cos(t * 0.42 + f.phase * 1.3) * delta * f.sway * 0.35;
+      child.rotation.z += delta * f.spin;
+      if (child.position.y < -24) {
+        child.position.y = 28 + pseudoRandom(i + 310) * 14;
+        child.position.x = (pseudoRandom(i + 311) - 0.5) * 95;
+        child.position.z = (pseudoRandom(i + 312) - 0.5) * 88 - 12;
+      }
+    });
+  });
+
+  return (
+    <group ref={groupRef}>
+      {flakes.map((f, i) => (
+        <Billboard key={i} position={[f.x, f.y, f.z]}>
+          <mesh scale={f.scale}>
+            <planeGeometry args={[1.1, 1.1]} />
+            <meshBasicMaterial
+              map={snowflakeGlyphTexture}
+              transparent
+              opacity={f.opacity}
+              depthWrite={false}
+              blending={THREE.AdditiveBlending}
+              toneMapped={false}
+              color="#e8f4ff"
+            />
+          </mesh>
+        </Billboard>
+      ))}
+    </group>
+  );
+};
 
 type SnowLayerProps = {
   count: number;
@@ -199,18 +730,83 @@ const SnowLayer = ({ count, spread, size, speed, opacity, depthWrite }: SnowLaye
 
 /** 行 0 = 字形顶部；从左到右读，避免幕墙灯牌镜像/倒置 */
 const SKYLINE_FONT: Record<string, string[]> = {
-  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
-  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
   A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
-  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01111', '10000', '10000', '10000', '10000', '10000', '01111'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
   G: ['01111', '10000', '10000', '10111', '10001', '10001', '01111'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  J: ['00111', '00010', '00010', '00010', '00010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10001', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+};
+
+const DEFAULT_SKYLINE_WORD = 'LIANG';
+const MAX_SKYLINE_WORD_LEN = 14;
+const SKYLINE_LETTER_GAP = 2;
+
+const skylineWordFromPathname = (pathname: string) => {
+  const segment = pathname.replace(/^\/+/, '').split('/')[0] ?? '';
+  let letters = '';
+  try {
+    letters = decodeURIComponent(segment).replace(/[^a-zA-Z]/g, '');
+  } catch {
+    letters = segment.replace(/[^a-zA-Z]/g, '');
+  }
+  if (!letters) return DEFAULT_SKYLINE_WORD;
+  return letters.toUpperCase().slice(0, MAX_SKYLINE_WORD_LEN);
+};
+
+const useSkylineSignWord = () => {
+  const [word, setWord] = useState(() => skylineWordFromPathname(window.location.pathname));
+
+  useEffect(() => {
+    const sync = () => setWord(skylineWordFromPathname(window.location.pathname));
+    const onPop = () => sync();
+    window.addEventListener('popstate', onPop);
+
+    const { pushState, replaceState } = history;
+    const wrap =
+      (fn: typeof history.pushState) =>
+      (...args: Parameters<typeof history.pushState>) => {
+        fn.apply(history, args);
+        sync();
+      };
+    history.pushState = wrap(pushState);
+    history.replaceState = wrap(replaceState);
+
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      history.pushState = pushState;
+      history.replaceState = replaceState;
+    };
+  }, []);
+
+  return word;
 };
 
 const buildSkylineWordGrid = (word: string) => {
   const rows = 7;
   const cells: { row: number; col: number }[] = [];
   let colBase = 0;
-  const gap = 2;
+  const gap = SKYLINE_LETTER_GAP;
   for (const ch of word) {
     const glyph = SKYLINE_FONT[ch];
     if (!glyph) continue;
@@ -222,16 +818,46 @@ const buildSkylineWordGrid = (word: string) => {
     }
     colBase += letterW + gap;
   }
-  return { cells, cols: colBase - gap, rows };
+  return { cells, cols: Math.max(colBase - gap, 1), rows };
 };
 
+const heartColBaseForWord = (word: string) => {
+  const iIndex = word.indexOf('I');
+  if (iIndex < 0) return null;
+  let colBase = 0;
+  for (let i = 0; i < iIndex; i++) {
+    const glyph = SKYLINE_FONT[word[i]];
+    if (!glyph) continue;
+    colBase += glyph[0].length + SKYLINE_LETTER_GAP;
+  }
+  const iGlyph = SKYLINE_FONT.I;
+  const heartW = HEART_GLYPH[0].length;
+  return colBase + Math.floor((iGlyph[0].length - heartW) / 2);
+};
+
+/** I 上方的点阵爱心 */
+const HEART_GLYPH = ['01010', '11111', '11111', '01110', '00100'];
+
 const LiangSkylineSign = () => {
-  const { cells, cols, rows } = useMemo(() => buildSkylineWordGrid('LIANG'), []);
+  const word = useSkylineSignWord();
+  const { cells, cols, rows } = useMemo(() => buildSkylineWordGrid(word), [word]);
+  const heartCells = useMemo(() => {
+    const offset = heartColBaseForWord(word);
+    if (offset == null) return [];
+    const heartW = HEART_GLYPH[0].length;
+    const list: { row: number; col: number }[] = [];
+    HEART_GLYPH.forEach((line, r) => {
+      for (let c = 0; c < heartW; c++) {
+        if (line[c] === '1') list.push({ row: r - HEART_GLYPH.length - 1, col: offset + c });
+      }
+    });
+    return list;
+  }, [word]);
   const cellW = 1.55;
   const cellH = 1.75;
   const width = cols * cellW;
   const height = rows * cellH;
-  const centerY = 46;
+  const centerY = 42;
   const z = -46;
   const topY = centerY + height / 2;
 
@@ -243,11 +869,11 @@ const LiangSkylineSign = () => {
       </mesh>
       {cells.map((cell, idx) => {
         const tint = pseudoRandom(idx + 7) > 0.22 ? '#ffe8c8' : '#fffaf0';
-        const intensity = 1.35 + pseudoRandom(idx + 11) * 1;
+        const intensity = 1.08 + pseudoRandom(idx + 11) * 0.8;
         const x = (cell.col - (cols - 1) / 2) * cellW;
         const y = topY - cell.row * cellH - cellH * 0.5;
         return (
-          <mesh key={idx} position={[x, y, z + 1.2]} renderOrder={20}>
+          <mesh key={`${word}-${idx}`} position={[x, y, z + 1.2]} renderOrder={20}>
             <boxGeometry args={[1.02, 1.22, 0.18]} />
             <meshStandardMaterial
               color={tint}
@@ -260,93 +886,31 @@ const LiangSkylineSign = () => {
           </mesh>
         );
       })}
-    </group>
-  );
-};
-
-const BuildingBlock = ({
-  x, z, w, h, d, seed, detail,
-}: { x: number; z: number; w: number; h: number; d: number; seed: number; detail: boolean }) => {
-  const warmWin = ['#ffe9cc', '#ffd9a8', '#fff4e0', '#e8d4b8'];
-  const cols = Math.max(2, Math.floor(w * 1.1));
-  const rows = Math.max(3, Math.floor(h / 2.1));
-  const bodyColor = pseudoRandom(seed) > 0.5 ? '#2a2630' : '#322c38';
-
-  return (
-    <group position={[x, 0, z]}>
-      <mesh position={[0, h / 2, 0]} castShadow receiveShadow>
-        <boxGeometry args={[w, h, d]} />
-        <meshStandardMaterial color={bodyColor} roughness={0.82} metalness={0.08} />
-      </mesh>
-      <mesh position={[0, h + 0.22, 0]}>
-        <boxGeometry args={[w * 1.02, 0.35, d * 1.02]} />
-        <meshStandardMaterial color="#3d3544" roughness={0.75} metalness={0.12} />
-      </mesh>
-      {detail && pseudoRandom(seed + 4) > 0.35 && (
-        <mesh position={[0, h * 0.55, d / 2 + 0.14]}>
-          <boxGeometry args={[w * 0.25, h * 0.7, 0.2]} />
-          <meshStandardMaterial color="#4a5568" emissive="#b8cce0" emissiveIntensity={0.25} roughness={0.5} metalness={0.2} />
-        </mesh>
-      )}
-      {detail &&
-        Array.from({ length: rows * cols }, (_, idx) => {
-          const row = Math.floor(idx / cols);
-          const col = idx % cols;
-          const id = seed * 1000 + idx;
-          if (pseudoRandom(id) < 0.38) return null;
-          const warm = warmWin[Math.floor(pseudoRandom(id + 1) * warmWin.length)];
-          const warmBias = pseudoRandom(id + 2);
-          const tint = warmBias > 0.78 ? '#c8ddf0' : warm;
-          const intensity = 0.35 + pseudoRandom(id + 3) * 0.9;
-          return (
-            <mesh
-              key={idx}
-              position={[
-                (col - (cols - 1) / 2) * (w / (cols + 0.5)),
-                1.4 + row * (h / (rows + 1)),
-                d / 2 + 0.08,
-              ]}
-            >
-              <boxGeometry args={[0.38, 0.52, 0.12]} />
-              <meshStandardMaterial color={tint} emissive={tint} emissiveIntensity={intensity} toneMapped={false} roughness={0.4} />
-            </mesh>
-          );
-        })}
+      {heartCells.map((cell, idx) => {
+        const x = (cell.col - (cols - 1) / 2) * cellW;
+        const y = topY - cell.row * cellH - cellH * 0.5;
+        return (
+          <mesh key={`heart-${idx}`} position={[x, y, z + 1.2]} renderOrder={21}>
+            <boxGeometry args={[1.02, 1.22, 0.18]} />
+            <meshStandardMaterial
+              color="#ffd0dc"
+              emissive="#ff8fb0"
+              emissiveIntensity={1.55}
+              toneMapped={false}
+              roughness={0.28}
+              depthWrite={false}
+            />
+          </mesh>
+        );
+      })}
     </group>
   );
 };
 
 const NightCityscape = () => {
-  const { front, back } = useMemo(() => {
-    const frontSlots = [-38, -28, 28, 38];
-    const front = frontSlots.map((x, i) => ({
-      x,
-      z: -34 - pseudoRandom(i) * 5,
-      w: 5 + pseudoRandom(i + 1) * 3.5,
-      h: 12 + pseudoRandom(i + 2) * 14,
-      d: 6 + pseudoRandom(i + 3) * 3,
-      seed: i + 1,
-    }));
-    const back = Array.from({ length: 6 }, (_, i) => ({
-      x: (i - 2.5) * 16,
-      z: -54 - pseudoRandom(i + 8) * 8,
-      w: 6 + pseudoRandom(i + 9) * 4,
-      h: 18 + pseudoRandom(i + 10) * 12,
-      d: 8 + pseudoRandom(i + 11) * 3,
-      seed: i + 20,
-    }));
-    return { front, back };
-  }, []);
-
   return (
     <group position={[0, -17, 0]}>
       <LiangSkylineSign />
-      {back.map((b, i) => (
-        <BuildingBlock key={`b-${i}`} {...b} detail={false} />
-      ))}
-      {front.map((b, i) => (
-        <BuildingBlock key={`f-${i}`} {...b} detail={pseudoRandom(i + 50) > 0.55} />
-      ))}
       {[-28, -8, 12, 30].map((lx, i) => (
         <group key={lx} position={[lx, 0, -32 - (i % 2) * 4]}>
           <mesh position={[0, 2.2, 0]}>
@@ -369,50 +933,76 @@ const NightCityscape = () => {
 };
 
 const SpiralNeonRibbon = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
-  const coreRef = useRef<THREE.MeshStandardMaterial>(null);
-  const haloRef = useRef<THREE.MeshBasicMaterial>(null);
-  const { coreGeo, haloGeo } = useMemo(() => {
-    const pts: THREE.Vector3[] = [];
+  const pointsRef = useRef<THREE.Points>(null);
+  const matRef = useRef<THREE.PointsMaterial>(null);
+  const progress = useRef(0);
+  const count = 4200;
+
+  const data = useMemo(() => {
+    const positions = new Float32Array(count * 3);
+    const chaos = new Float32Array(count * 3);
+    const target = new Float32Array(count * 3);
     const turns = 5.5;
-    const steps = 320;
-    for (let i = 0; i <= steps; i++) {
-      const u = i / steps;
+    for (let i = 0; i < count; i++) {
+      const u = i / (count - 1);
       const y = u * CONFIG.tree.height - CONFIG.tree.height / 2;
       const r = treeRadiusAtU(u) * 0.88;
       const theta = u * turns * Math.PI * 2;
-      pts.push(new THREE.Vector3(r * Math.cos(theta), y, r * Math.sin(theta)));
+      const jitter = (pseudoRandom(i + 3) - 0.5) * 0.22;
+      const radial = (pseudoRandom(i + 7) - 0.5) * 0.18;
+      target[i * 3] = Math.cos(theta) * (r + radial) + Math.sin(theta) * jitter;
+      target[i * 3 + 1] = y + (pseudoRandom(i + 11) - 0.5) * 0.16;
+      target[i * 3 + 2] = Math.sin(theta) * (r + radial) - Math.cos(theta) * jitter;
+      chaos[i * 3] = (pseudoRandom(i + 21) - 0.5) * 62;
+      chaos[i * 3 + 1] = (pseudoRandom(i + 22) - 0.5) * 62;
+      chaos[i * 3 + 2] = (pseudoRandom(i + 23) - 0.5) * 62;
+      positions[i * 3] = chaos[i * 3];
+      positions[i * 3 + 1] = chaos[i * 3 + 1];
+      positions[i * 3 + 2] = chaos[i * 3 + 2];
     }
-    const curve = new THREE.CatmullRomCurve3(pts);
-    return {
-      coreGeo: new THREE.TubeGeometry(curve, 280, 0.05, 6, false),
-      haloGeo: new THREE.TubeGeometry(curve, 280, 0.14, 6, false),
-    };
+    return { positions, chaos, target };
   }, []);
 
-  useFrame((_, delta) => {
-    const target = state === 'FORMED' ? 1 : 0;
-    const intensity = MathUtils.damp(coreRef.current?.emissiveIntensity ?? 0, target * 3.5, 3, delta);
-    if (coreRef.current) coreRef.current.emissiveIntensity = intensity;
-    if (haloRef.current) haloRef.current.opacity = intensity * 0.25;
+  useFrame((rootState, delta) => {
+    const formed = state === 'FORMED' ? 1 : 0;
+    progress.current = MathUtils.damp(progress.current, formed, 1.8, delta);
+    const p = progress.current;
+    if (matRef.current) {
+      matRef.current.opacity = 0.18 + p * 0.72;
+      matRef.current.size = 0.28 + p * 0.22;
+    }
+    if (!pointsRef.current) return;
+    const pos = pointsRef.current.geometry.attributes.position as THREE.BufferAttribute;
+    const time = rootState.clock.elapsedTime;
+    for (let i = 0; i < count; i++) {
+      const tx = data.chaos[i * 3] + (data.target[i * 3] - data.chaos[i * 3]) * p;
+      const ty = data.chaos[i * 3 + 1] + (data.target[i * 3 + 1] - data.chaos[i * 3 + 1]) * p;
+      const tz = data.chaos[i * 3 + 2] + (data.target[i * 3 + 2] - data.chaos[i * 3 + 2]) * p;
+      const shimmer = p * Math.sin(time * 2.2 + i * 0.07) * 0.03;
+      pos.setXYZ(i, tx, ty + shimmer, tz);
+    }
+    pos.needsUpdate = true;
   });
 
   return (
-    <group>
-      <mesh geometry={haloGeo}>
-        <meshBasicMaterial ref={haloRef} color="#fff8f0" transparent opacity={0} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
-      </mesh>
-      <mesh geometry={coreGeo}>
-        <meshStandardMaterial
-          ref={coreRef}
-          color="#fffaf5"
-          emissive="#fff5e8"
-          emissiveIntensity={0}
-          metalness={0.1}
-          roughness={0.2}
-          toneMapped={false}
-        />
-      </mesh>
-    </group>
+    <points ref={pointsRef}>
+      <bufferGeometry>
+        <bufferAttribute attach="attributes-position" args={[data.positions, 3]} />
+      </bufferGeometry>
+      <pointsMaterial
+        ref={matRef}
+        map={softSnowTexture}
+        color="#f4ecff"
+        size={0.32}
+        sizeAttenuation
+        transparent
+        opacity={0.2}
+        depthWrite={false}
+        blending={THREE.AdditiveBlending}
+        toneMapped={false}
+        alphaTest={0.02}
+      />
+    </points>
   );
 };
 
@@ -701,7 +1291,7 @@ const StarStringLights = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
       mesh.position.copy(objData.currentPos);
       const flick = (Math.sin(time * objData.speed + objData.timeOffset) + 1) * 0.5;
       const base = 0.35 + objData.seed * 0.45;
-      const intensity = isFormed ? (1.8 + flick * 5.5) * objData.tier * base : 0;
+      const intensity = isFormed ? (1.44 + flick * 4.4) * objData.tier * base : 0;
       mesh.scale.setScalar(0.05 + objData.tier * 0.03 + flick * 0.02);
       if (mesh.material) {
         (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = intensity;
@@ -756,7 +1346,7 @@ const TopStar = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
   const goldMaterial = useMemo(() => new THREE.MeshStandardMaterial({
     color: '#fff4cc',
     emissive: CONFIG.colors.warmGold,
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 1.76,
     roughness: 0.12,
     metalness: 0.85,
     toneMapped: false,
@@ -780,13 +1370,76 @@ const TopStar = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
         <group scale={2.6}>
           <StarBurstSprite scale={1.2} />
         </group>
-        <pointLight color={CONFIG.colors.warmGold} intensity={state === 'FORMED' ? 80 : 0} distance={28} decay={2} />
+        <pointLight color={CONFIG.colors.warmGold} intensity={state === 'FORMED' ? 64 : 0} distance={28} decay={2} />
       </Float>
       <mesh position={[0, 0, -0.4]} scale={3.2}>
         <sphereGeometry args={[0.35, 12, 12]} />
-        <meshStandardMaterial ref={glowRef} color="#fff8e0" emissive="#ffe8a0" emissiveIntensity={2} transparent opacity={0.2} depthWrite={false} toneMapped={false} />
+        <meshStandardMaterial ref={glowRef} color="#fff8e0" emissive="#ffe8a0" emissiveIntensity={1.6} transparent opacity={0.16} depthWrite={false} toneMapped={false} />
       </mesh>
     </group>
+  );
+};
+
+/** 0 = 近，1 = 滚轮拉远；给后期与雾效做联动 */
+const viewZoomRef = { current: 0 };
+
+const TREE_LOOK_AT = new THREE.Vector3(0, 2, 0);
+
+const ZoomViewCompensation = () => {
+  const { camera, gl, scene, invalidate } = useThree();
+  const ambRef = useRef<THREE.AmbientLight>(null);
+  const hemiRef = useRef<THREE.HemisphereLight>(null);
+  const lastZ = useRef(0);
+
+  useFrame(() => {
+    const dist = camera.position.distanceTo(TREE_LOOK_AT);
+    const z = MathUtils.smoothstep(dist, 50, 118);
+    if (Math.abs(z - lastZ.current) > 0.012) {
+      lastZ.current = z;
+      invalidate();
+    }
+    viewZoomRef.current = z;
+
+    gl.toneMappingExposure = MathUtils.lerp(0.98, 1.28, z);
+    const fog = scene.fog as THREE.Fog | null;
+    if (fog) {
+      fog.near = MathUtils.lerp(58, 92, z);
+      fog.far = MathUtils.lerp(165, 295, z);
+    }
+    if (ambRef.current) ambRef.current.intensity = 0.22 + z * 0.2;
+    if (hemiRef.current) hemiRef.current.intensity = 0.38 + z * 0.26;
+  });
+
+  return (
+    <>
+      <ambientLight ref={ambRef} intensity={0.22} color="#0c1420" />
+      <hemisphereLight ref={hemiRef} color="#c8dae8" groundColor="#1a100e" intensity={0.38} />
+    </>
+  );
+};
+
+/** 窗口变小或滚轮拉远时补偿暗角 / Bloom */
+const AdaptivePostFX = () => {
+  const { size } = useThree();
+  const minDim = Math.min(size.width, size.height);
+  const small = Math.min(1, Math.max(0, (minDim - 380) / 880));
+  const zoom = viewZoomRef.current;
+  const vignetteDark = 0.22 + small * 0.12 - zoom * 0.04;
+  const bloomIntensity = 1.88 - small * 0.12 + zoom * 0.36;
+  const bloomRadius = 0.5 + (1 - small) * 0.05 + zoom * 0.06;
+  const bloomThreshold = Math.max(0.36, 0.42 - zoom * 0.05);
+
+  return (
+    <EffectComposer>
+      <Bloom
+        luminanceThreshold={bloomThreshold}
+        luminanceSmoothing={0.2}
+        intensity={bloomIntensity}
+        radius={bloomRadius}
+        mipmapBlur
+      />
+      <Vignette eskil={false} offset={0.14} darkness={Math.max(0.12, vignetteDark)} />
+    </EffectComposer>
   );
 };
 
@@ -794,33 +1447,35 @@ const TopStar = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
 const Experience = ({ sceneState }: { sceneState: 'CHAOS' | 'FORMED' }) => {
   return (
     <>
-      <PerspectiveCamera makeDefault position={[0, 10, 58]} fov={46} />
+      <PerspectiveCamera makeDefault position={[0, 11, 72]} fov={42} />
       <OrbitControls
         enablePan={false}
         enableZoom
-        minDistance={34}
-        maxDistance={125}
+        target={[0, 4, 0]}
+        minDistance={48}
+        maxDistance={118}
         autoRotate={sceneState === 'FORMED'}
         autoRotateSpeed={0.3}
-        maxPolarAngle={Math.PI / 1.7}
+        maxPolarAngle={Math.PI / 2.05}
         rotateSpeed={0.55}
       />
 
       <color attach="background" args={['#02040a']} />
-      <fog attach="fog" args={['#03050c', 62, 145]} />
+      <fog attach="fog" args={['#03050c', 58, 170]} />
       <Stars radius={120} depth={60} count={2800} factor={3.5} saturation={0} fade speed={0.35} />
 
-      <ambientLight intensity={0.22} color="#0c1420" />
-      <hemisphereLight color="#c8dae8" groundColor="#1a100e" intensity={0.38} />
-      <directionalLight position={[-25, 22, -35]} intensity={0.28} color="#a8bdd4" />
-      <pointLight position={[8, 18, 24]} intensity={120} color={CONFIG.colors.warmLight} />
-      <pointLight position={[-18, 8, 16]} intensity={55} color={CONFIG.colors.warmGold} />
-      <pointLight position={[0, -8, 20]} intensity={18} color="#4a6080" />
+      <ZoomViewCompensation />
+      <directionalLight position={[-25, 22, -35]} intensity={0.224} color="#a8bdd4" />
+      <pointLight position={[8, 18, 24]} intensity={96} color={CONFIG.colors.warmLight} />
+      <pointLight position={[-18, 8, 16]} intensity={44} color={CONFIG.colors.warmGold} />
+      <pointLight position={[0, -8, 20]} intensity={14.4} color="#4a6080" />
 
       <NightCityscape />
       <LayeredSnow />
-      <group position={[0, -7.5, 0]}>
+      <FloatingSnowflakes />
+      <group position={[0, TREE_GROUP_Y, 0]}>
         <Foliage state={sceneState} />
+        <TreeBaseGalaxySpiral state={sceneState} />
         <Suspense fallback={null}>
           <SpiralNeonRibbon state={sceneState} />
           <StarStringLights state={sceneState} />
@@ -830,12 +1485,10 @@ const Experience = ({ sceneState }: { sceneState: 'CHAOS' | 'FORMED' }) => {
           <TopStar state={sceneState} />
         </Suspense>
         <Sparkles count={320} scale={42} size={5} speed={0.25} opacity={0.28} color={CONFIG.colors.warmGold} />
+        <Sparkles count={680} scale={44} size={3.2} speed={0.18} opacity={0.32} color={CONFIG.colors.lavender} />
       </group>
 
-      <EffectComposer>
-        <Bloom luminanceThreshold={0.35} luminanceSmoothing={0.22} intensity={2.35} radius={0.62} mipmapBlur />
-        <Vignette eskil={false} offset={0.12} darkness={0.95} />
-      </EffectComposer>
+      <AdaptivePostFX />
     </>
   );
 };
@@ -922,22 +1575,99 @@ const GestureController = ({ onGesture, onStatus, debugMode }: any) => {
 };
 
 // --- App Entry ---
+const uiBtn: CSSProperties = {
+  padding: '10px 16px',
+  backgroundColor: 'rgba(0,0,0,0.55)',
+  border: '1px solid #d4af37',
+  borderRadius: 4,
+  color: '#FFD700',
+  fontFamily: 'serif',
+  fontSize: '13px',
+  fontWeight: 'bold',
+  letterSpacing: '1px',
+  cursor: 'pointer',
+  backdropFilter: 'blur(4px)',
+  outline: 'none',
+  boxSizing: 'border-box',
+  WebkitTapHighlightColor: 'transparent',
+};
+
 export default function GrandTreeApp() {
   const [sceneState, setSceneState] = useState<'CHAOS' | 'FORMED'>('CHAOS');
   const [, setAiStatus] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  const toggleFullscreen = () => {
+    const el = rootRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void el.requestFullscreen();
+  };
 
   return (
-    <div style={{ width: '100vw', height: '100vh', backgroundColor: '#000', position: 'relative', overflow: 'hidden' }}>
+    <div ref={rootRef} className="grand-tree-app" style={{ width: '100vw', height: '100vh', backgroundColor: '#000', position: 'relative', overflow: 'hidden' }}>
       <div style={{ width: '100%', height: '100%', position: 'absolute', top: 0, left: 0, zIndex: 1 }}>
-        <Canvas dpr={[1, 2]} gl={{ toneMapping: THREE.ReinhardToneMapping }} shadows>
+        <Canvas
+          dpr={[1, 2]}
+          gl={{ toneMapping: THREE.ReinhardToneMapping, toneMappingExposure: 0.98 }}
+          shadows
+        >
             <Experience sceneState={sceneState} />
         </Canvas>
       </div>
       <GestureController onGesture={setSceneState} onStatus={setAiStatus} debugMode={false} />
 
+      <div style={{ position: 'absolute', top: '20px', right: '20px', zIndex: 10 }}>
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          style={{ ...uiBtn, width: 36, height: 36, padding: 0, display: 'grid', placeItems: 'center' }}
+          title={fullscreen ? '退出全屏' : '全屏'}
+          aria-label={fullscreen ? '退出全屏' : '全屏'}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            {fullscreen ? (
+              <>
+                <path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" stroke="#FFD700" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </>
+            ) : (
+              <>
+                <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" stroke="#FFD700" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </>
+            )}
+          </svg>
+        </button>
+      </div>
+
       <div style={{ position: 'absolute', bottom: '30px', right: '40px', zIndex: 10 }}>
-        <button onClick={() => setSceneState(s => s === 'CHAOS' ? 'FORMED' : 'CHAOS')} style={{ padding: '12px 30px', backgroundColor: 'rgba(0,0,0,0.5)', border: '1px solid rgba(255, 215, 0, 0.5)', color: '#FFD700', fontFamily: 'serif', fontSize: '14px', fontWeight: 'bold', letterSpacing: '3px', textTransform: 'uppercase', cursor: 'pointer', backdropFilter: 'blur(4px)' }}>
-           {sceneState === 'CHAOS' ? 'Assemble Tree' : 'Disperse'}
+        <button
+          type="button"
+          onClick={() => setSceneState(s => (s === 'CHAOS' ? 'FORMED' : 'CHAOS'))}
+          style={{ ...uiBtn, width: 36, height: 36, padding: 0, display: 'grid', placeItems: 'center' }}
+          title={sceneState === 'CHAOS' ? '聚合圣诞树' : '散开'}
+          aria-label={sceneState === 'CHAOS' ? '聚合圣诞树' : '散开'}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            {sceneState === 'CHAOS' ? (
+              <>
+                <path d="M8 1.5 4.2 7.2h7.6L8 1.5Z" stroke="#FFD700" strokeWidth="1.35" strokeLinejoin="round" />
+                <path d="M8 5.2 5.1 9.4h5.8L8 5.2Z" stroke="#FFD700" strokeWidth="1.35" strokeLinejoin="round" />
+                <path d="M7 9.8h2v3.2H7V9.8Z" fill="#FFD700" />
+              </>
+            ) : (
+              <>
+                <circle cx="8" cy="8" r="1.15" fill="#FFD700" />
+                <path d="M8 8 4 4M8 8 12 4M8 8 13.5 8M8 8 4 12M8 8 12 12" stroke="#FFD700" strokeWidth="1.35" strokeLinecap="round" />
+              </>
+            )}
+          </svg>
         </button>
       </div>
     </div>

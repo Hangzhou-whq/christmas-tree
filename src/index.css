@@ -54,6 +54,19 @@ button:focus-visible {
   outline: 4px auto -webkit-focus-ring-color;
 }
 
+.grand-tree-app button {
+  border: 1px solid #d4af37;
+  background-color: rgba(0, 0, 0, 0.55);
+}
+.grand-tree-app button:hover {
+  border-color: #ffd700;
+}
+.grand-tree-app button:focus,
+.grand-tree-app button:focus-visible {
+  outline: 1px solid #ffd700;
+  outline-offset: 2px;
+}
+
 @media (prefers-color-scheme: light) {
   :root {
     color: #213547;
