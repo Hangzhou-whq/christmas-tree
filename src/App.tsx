@@ -762,8 +762,29 @@ const DEFAULT_SKYLINE_WORD = 'LIANG';
 const MAX_SKYLINE_WORD_LEN = 14;
 const SKYLINE_LETTER_GAP = 2;
 
+const GITHUB_PAGES_REPO_SLUG = 'christmas-tree';
+
+const stripSiteBaseFromPath = (pathname: string) => {
+  let path = pathname.replace(/^\/+/, '').replace(/\/+$/, '');
+  const baseFromVite = import.meta.env.BASE_URL.replace(/^\/+|\/+$/g, '');
+  const bases = new Set<string>();
+  if (baseFromVite) bases.add(baseFromVite);
+  bases.add(GITHUB_PAGES_REPO_SLUG);
+
+  for (const base of bases) {
+    if (path === base || path.startsWith(`${base}/`)) {
+      path = path.slice(base.length).replace(/^\/+/, '');
+      break;
+    }
+  }
+  return path;
+};
+
 const skylineWordFromPathname = (pathname: string) => {
-  const segment = pathname.replace(/^\/+/, '').split('/')[0] ?? '';
+  const path = stripSiteBaseFromPath(pathname);
+  const segment = path.split('/').filter(Boolean)[0] ?? '';
+  if (!segment || /^index\.html$/i.test(segment)) return DEFAULT_SKYLINE_WORD;
+
   let letters = '';
   try {
     letters = decodeURIComponent(segment).replace(/[^a-zA-Z]/g, '');
@@ -771,7 +792,10 @@ const skylineWordFromPathname = (pathname: string) => {
     letters = segment.replace(/[^a-zA-Z]/g, '');
   }
   if (!letters) return DEFAULT_SKYLINE_WORD;
-  return letters.toUpperCase().slice(0, MAX_SKYLINE_WORD_LEN);
+
+  const word = letters.toUpperCase().slice(0, MAX_SKYLINE_WORD_LEN);
+  if (word === 'CHRISTMASTREE') return DEFAULT_SKYLINE_WORD;
+  return word;
 };
 
 const useSkylineSignWord = () => {

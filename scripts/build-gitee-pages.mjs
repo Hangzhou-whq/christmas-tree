@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,11 @@ rmSync(docsDir, { recursive: true, force: true });
 mkdirSync(docsDir, { recursive: true });
 cpSync(path.join(root, 'dist'), docsDir, { recursive: true });
 
-console.log('\nDone. Static files are in /docs');
+// GitHub Pages：未知路径会返回 404.html，复制 index 才能让 /christmas-tree/wang 等 SPA 路由生效
+const indexHtml = path.join(docsDir, 'index.html');
+cpSync(indexHtml, path.join(docsDir, '404.html'));
+writeFileSync(path.join(docsDir, '.nojekyll'), '');
+
+console.log('\nDone. Static files are in /docs (includes 404.html for SPA routes)');
 console.log(`After enabling Gitee Pages (branch: main, directory: /docs), visit:`);
 console.log(`  https://<你的Gitee用户名>.gitee.io/${repoName}/`);
