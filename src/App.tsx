@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect, Suspense, type CSSProperties } from 'react';
+import { useState, useMemo, useRef, useEffect, Suspense, useCallback, type CSSProperties } from 'react';
 import { Canvas, useFrame, extend, useThree } from '@react-three/fiber';
 import {
   OrbitControls,
@@ -1517,42 +1517,124 @@ const Experience = ({ sceneState }: { sceneState: 'CHAOS' | 'FORMED' }) => {
   );
 };
 
+// --- 打开页面即请求摄像头（与手势模型下载并行，减少授权延迟）---
+let sharedCameraStreamPromise: Promise<MediaStream> | null = null;
+
+const requestCameraStream = () => {
+  if (!sharedCameraStreamPromise && navigator.mediaDevices?.getUserMedia) {
+    sharedCameraStreamPromise = navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false,
+    });
+  }
+  return sharedCameraStreamPromise;
+};
+
+/** 在 main 入口调用，尽早弹出系统摄像头授权 */
+export const prewarmCameraOnLoad = () => {
+  requestCameraStream();
+};
+
+const GESTURE_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task';
+
+const fetchArrayBufferWithProgress = async (url: string, onRatio: (ratio: number) => void) => {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`模型下载失败 (${res.status})`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  if (!res.body || total <= 0) {
+    const buf = await res.arrayBuffer();
+    onRatio(1);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onRatio(Math.min(1, loaded / total));
+  }
+  const merged = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  onRatio(1);
+  return merged.buffer;
+};
+
+type BootReporter = (progress: number, label: string) => void;
+
 // --- Gesture Controller ---
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const GestureController = ({ onGesture, onStatus, debugMode }: any) => {
+const GestureController = ({ onGesture, onStatus, onBootProgress, onBootDone, onBootError, debugMode }: any) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     let gestureRecognizer: GestureRecognizer;
     let requestRef: number;
+    let active = true;
+
+    const report: BootReporter = (progress, label) => {
+      onBootProgress?.(progress, label);
+      onStatus(label);
+    };
 
     const setup = async () => {
-      onStatus("DOWNLOADING AI...");
+      report(6, '正在请求摄像头…');
+      const streamPromise = requestCameraStream();
+      if (!streamPromise) {
+        const msg = '设备不支持摄像头';
+        onBootError?.(msg);
+        onStatus(`ERROR: ${msg}`);
+        return;
+      }
+
       try {
-        const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
-        gestureRecognizer = await GestureRecognizer.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
-            delegate: "GPU"
-          },
-          runningMode: "VIDEO",
-          numHands: 1
+        report(14, '正在加载手势运行库…');
+        const visionPromise = FilesetResolver.forVisionTasks(
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm',
+        );
+        const modelBufferPromise = fetchArrayBufferWithProgress(GESTURE_MODEL_URL, (ratio) => {
+          report(22 + ratio * 58, '正在下载手势模型…');
         });
-        onStatus("REQUESTING CAMERA...");
-        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-          if (videoRef.current) {
-            videoRef.current.srcObject = stream;
-            videoRef.current.play();
-            onStatus("AI READY: SHOW HAND");
-            predictWebcam();
-          }
-        } else {
-            onStatus("ERROR: CAMERA PERMISSION DENIED");
+        const recognizerPromise = (async () => {
+          const vision = await visionPromise;
+          report(84, '正在初始化 AI…');
+          const modelBuffer = await modelBufferPromise;
+          return GestureRecognizer.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetBuffer: new Uint8Array(modelBuffer),
+              delegate: 'GPU',
+            },
+            runningMode: 'VIDEO',
+            numHands: 1,
+          });
+        })();
+
+        const [stream, recognizer] = await Promise.all([streamPromise, recognizerPromise]);
+        if (!active) return;
+        gestureRecognizer = recognizer;
+
+        if (videoRef.current) {
+          report(96, '正在连接摄像头…');
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+          report(100, '准备就绪');
+          onStatus('AI READY: SHOW HAND');
+          onBootDone?.();
+          predictWebcam();
         }
-      } catch (err: any) {
-        onStatus(`ERROR: ${err.message || 'MODEL FAILED'}`);
+      } catch (err: unknown) {
+        if (!active) return;
+        const message = err instanceof Error ? err.message : 'MODEL OR CAMERA FAILED';
+        onBootError?.(message);
+        onStatus(`ERROR: ${message}`);
       }
     };
 
@@ -1587,8 +1669,11 @@ const GestureController = ({ onGesture, onStatus, debugMode }: any) => {
       }
     };
     setup();
-    return () => cancelAnimationFrame(requestRef);
-  }, [onGesture, onStatus, debugMode]);
+    return () => {
+      active = false;
+      cancelAnimationFrame(requestRef);
+    };
+  }, [onGesture, onStatus, onBootProgress, onBootDone, onBootError, debugMode]);
 
   return (
     <>
@@ -1619,8 +1704,22 @@ const uiBtn: CSSProperties = {
 export default function GrandTreeApp() {
   const [sceneState, setSceneState] = useState<'CHAOS' | 'FORMED'>('CHAOS');
   const [, setAiStatus] = useState("");
+  const [booting, setBooting] = useState(true);
+  const [bootProgress, setBootProgress] = useState(0);
+  const [bootLabel, setBootLabel] = useState('正在启动…');
+  const [bootError, setBootError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
+
+  const handleBootProgress = useCallback((progress: number, label: string) => {
+    setBootProgress((p) => Math.max(p, Math.round(progress)));
+    setBootLabel(label);
+  }, []);
+  const handleBootDone = useCallback(() => setBooting(false), []);
+  const handleBootError = useCallback((message: string) => {
+    setBootError(message);
+    setBootLabel('加载失败');
+  }, []);
 
   useEffect(() => {
     const onChange = () => setFullscreen(Boolean(document.fullscreenElement));
@@ -1646,7 +1745,58 @@ export default function GrandTreeApp() {
             <Experience sceneState={sceneState} />
         </Canvas>
       </div>
-      <GestureController onGesture={setSceneState} onStatus={setAiStatus} debugMode={false} />
+      <GestureController
+        onGesture={setSceneState}
+        onStatus={setAiStatus}
+        onBootProgress={handleBootProgress}
+        onBootDone={handleBootDone}
+        onBootError={handleBootError}
+        debugMode={false}
+      />
+
+      {booting && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 25,
+            display: 'grid',
+            placeItems: 'center',
+            background: 'rgba(2, 4, 10, 0.88)',
+            backdropFilter: 'blur(6px)',
+            pointerEvents: 'none',
+          }}
+        >
+          <div style={{ width: 'min(320px, 82vw)', textAlign: 'center' }}>
+            <div style={{ color: '#ffd700', fontFamily: 'serif', fontSize: 15, letterSpacing: 0.5, marginBottom: 14 }}>
+              {bootError ?? bootLabel}
+            </div>
+            <div
+              style={{
+                height: 7,
+                borderRadius: 4,
+                border: '1px solid #d4af37',
+                background: 'rgba(255, 215, 0, 0.1)',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${bootError ? 100 : bootProgress}%`,
+                  height: '100%',
+                  background: bootError
+                    ? 'linear-gradient(90deg, #8b2c2c, #c44)'
+                    : 'linear-gradient(90deg, #b8942e, #ffd700)',
+                  transition: 'width 0.35s ease',
+                }}
+              />
+            </div>
+            {!bootError && (
+              <div style={{ marginTop: 10, color: 'rgba(255, 215, 0, 0.65)', fontSize: 12 }}>{bootProgress}%</div>
+            )}
+          </div>
+        </div>
+      )}
 
       <div style={{ position: 'absolute', top: '20px', right: '20px', zIndex: 10 }}>
         <button
